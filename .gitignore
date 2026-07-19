@@ -20,6 +20,7 @@ venv/
 htmlcov/
 
 # Local agent working files
+/.superpowers/
 /docs/plans/
 /docs/specs/
 

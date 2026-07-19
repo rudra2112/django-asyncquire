@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "django-asyncquire"
 version = "0.1.0a1"
-description = "Native async MongoDB queries through Django's ORM."
+description = "Native async MongoDB reads and writes through Django's ORM."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0 AND BSD-3-Clause"
@@ -30,6 +30,10 @@ dependencies = [
     "django-mongodb-backend>=5.2.3,<6.1",
     "pymongo>=4.15.4,<5",
 ]
+
+[project.urls]
+Source = "https://github.com/rudra2112/django-asyncquire"
+Issues = "https://github.com/rudra2112/django-asyncquire/issues"
 
 [project.optional-dependencies]
 dev = [

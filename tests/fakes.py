@@ -1,5 +1,6 @@
 class FakeConnection:
     vendor = "mongodb"
+    session = None
 
     def get_connection_params(self) -> dict[str, object]:
         return {"host": "mongodb://example.test", "username": "reader"}
@@ -11,7 +12,7 @@ class FakeConnection:
 class FakeClient:
     def __init__(
         self,
-        close_error: Exception | None = None,
+        close_error: BaseException | None = None,
         **kwargs: object,
     ) -> None:
         self.close_calls = 0

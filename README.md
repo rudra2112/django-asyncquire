@@ -1,17 +1,27 @@
 # DjangoAsyncQuire
 
-Native async MongoDB reads through Django's ORM.
+Driver-native async MongoDB reads and writes through Django's ORM.
 
-> **Status:** pre-alpha. The v0.1 native-read core is implemented and under
-> compatibility testing; this package has not been published to PyPI.
+> **Status:** pre-alpha. The package is under compatibility testing and has not
+> been published to PyPI.
 
-DjangoAsyncQuire extends MongoDB's official Django backend with one manager and
-QuerySet. It is not a database engine, fork, standalone ODM, or replacement for
-Django's configured backend.
+DjangoAsyncQuire extends MongoDB's official
+[`django-mongodb-backend`](https://github.com/mongodb/django-mongodb-backend).
+It keeps the official database engine, query compiler, field preparation, and
+synchronous ORM behavior, replacing only native async execution boundaries. It
+is not a backend fork, replacement engine, standalone ODM, or global patch.
+
+## Install
+
+Until the first PyPI release, install from a source checkout or a built wheel:
+
+```bash
+python -m pip install .
+```
 
 ## Configure Django
 
-Set up the official backend first, including its MongoDB primary-key setting:
+Configure the official backend normally:
 
 ```python
 import os
@@ -26,7 +36,23 @@ DATABASES = {
 DEFAULT_AUTO_FIELD = "django_mongodb_backend.fields.ObjectIdAutoField"
 ```
 
-Then use one drop-in manager on each model that needs native async reads:
+Then inherit from the abstract model:
+
+```python
+from django.db import models
+
+from django_asyncquire.models import AsyncMongoModel
+
+
+class Event(AsyncMongoModel):
+    kind = models.CharField(max_length=80)
+```
+
+`AsyncMongoModel` supplies `AsyncMongoManager` as `objects`. No replacement
+`ENGINE`, extra `INSTALLED_APPS` entry, startup hook, or ASGI lifespan support
+is required.
+
+Existing models can instead adopt only the manager:
 
 ```python
 from django.db import models
@@ -40,36 +66,85 @@ class Event(models.Model):
     objects = AsyncMongoManager()
 ```
 
-No second manager, replacement `ENGINE`, or `INSTALLED_APPS` entry is required.
-Existing synchronous behavior and inherited manager and QuerySet methods remain
-available through the official backend.
+This keeps the existing model base while enabling native reads and set-based
+writes. Native instance `asave()`/`adelete()` and create helpers that use that
+lifecycle require `AsyncMongoModel`.
 
-## Read asynchronously
+## Native async operations
 
-Model-producing `aget()`, `aiterator()`, and `async for` use PyMongo's async
-driver directly:
+The following model-producing and write operations use PyMongo's
+`AsyncMongoClient` directly:
+
+- reads: `aget()`, `aiterator()`, and `async for`;
+- inserts and updates: `acreate()`, `aupdate()`, `abulk_create()`,
+  `abulk_update()`, `aget_or_create()`, and `aupdate_or_create()`;
+- model persistence: `asave()`;
+- deletion: QuerySet and model `adelete()`, including Django collection,
+  cascades, protection, restrictions, field updates, and async signals.
 
 ```python
-event = await Event.objects.aget(pk=event_id)
+event = await Event.objects.acreate(kind="queued")
+event.kind = "running"
+await event.asave(update_fields={"kind"})
 
-async for event in Event.objects.filter(kind="deploy"):
+await Event.objects.filter(kind="running").aupdate(kind="done")
+
+async for event in Event.objects.order_by("kind"):
     process(event)
 
-async for event in Event.objects.order_by("kind").aiterator(chunk_size=500):
-    process(event)
+await event.adelete()
 ```
 
-Other inherited async methods and result shapes, including `acount()`,
-`values()`, and `prefetch_related()`, keep Django/backend behavior. They are
-available for compatibility but are not advertised as driver-native.
+`aget_or_create()` retains Django's uniqueness race behavior. Use a unique
+constraint when concurrent callers must not create duplicates.
+`aupdate_or_create()` doesn't lock an existing document; concurrent updates are
+last-write-wins.
+
+If a model overrides synchronous `save()` or `delete()`, also override the
+corresponding async `asave()` or `adelete()` method for equivalent custom
+behavior, and await `super()` for persistence. The package does not execute
+arbitrary synchronous lifecycle overrides on a native async path.
+
+Inherited methods such as `acount()` and values-query async iteration retain
+Django/backend behavior and may still use Django's thread bridge. The official
+backend currently documents `prefetch_related()` as unsupported.
+
+## Custom managers and QuerySets
+
+Normal Django extension patterns remain available:
+
+```python
+from django.db import models
+
+from django_asyncquire.managers import AsyncMongoManager
+from django_asyncquire.models import AsyncMongoModel
+from django_asyncquire.queryset import AsyncMongoQuerySet
+
+
+class EventQuerySet(AsyncMongoQuerySet):
+    def deploys(self):
+        return self.filter(kind="deploy")
+
+
+class EventManager(AsyncMongoManager.from_queryset(EventQuerySet)):
+    pass
+
+
+class Event(AsyncMongoModel):
+    kind = models.CharField(max_length=80)
+
+    objects = EventManager()
+```
 
 ## Client lifecycle
 
-The default lifecycle creates and closes a client within each native operation,
-so it works with `manage.py runserver`, tests, WSGI-to-async bridges, and ASGI
-without lifespan support.
+By default, every direct native database phase owns and closes its async client.
+Compound helpers may run several phases and therefore use several sequential
+clients. This avoids reusing a loop-bound client after Django's development
+server reloads, so stock `manage.py runserver`, tests, WSGI-to-async bridges,
+and ASGI all work without extra configuration.
 
-ASGI deployments can optionally pool one client per event loop and database
+ASGI deployments may optionally pool one client per event loop and database
 alias:
 
 ```python
@@ -80,12 +155,10 @@ from django_asyncquire.asgi import AsyncQuireLifespanMiddleware
 application = AsyncQuireLifespanMiddleware(get_asgi_application())
 ```
 
-The middleware is a performance optimization, not a startup requirement. It
-creates clients lazily and closes them when the server sends ASGI lifespan
-shutdown.
+The middleware is a performance optimization, not a startup requirement.
 
-When intentionally breaking out of `aiterator()` early, use the standard-library
-`aclosing()` helper for deterministic cleanup:
+When intentionally stopping `aiterator()` early, use `aclosing()` for
+deterministic cursor and client cleanup:
 
 ```python
 from contextlib import aclosing
@@ -96,6 +169,18 @@ async with aclosing(Event.objects.aiterator()) as events:
         break
 ```
 
+## Transactions
+
+The official backend's transaction session is synchronous and cannot be passed
+to an `AsyncMongoClient`. A native operation therefore raises
+`NotSupportedError` when the selected database alias has an active synchronous
+backend session instead of silently escaping that transaction. Ordinary
+autocommit use is unaffected.
+
+Native multi-step writes aren't atomic. Earlier batches, parent saves, cascade
+steps, or document updates may remain committed if a later operation or signal
+fails or is cancelled. Re-read affected documents before recovery or retry.
+
 ## Compatibility
 
 Django and `django-mongodb-backend` must use matching release lines:
@@ -103,21 +188,24 @@ Django and `django-mongodb-backend` must use matching release lines:
 - Django 5.2 with `django-mongodb-backend` 5.2.x;
 - Django 6.0 with `django-mongodb-backend` 6.0.x.
 
-The package requires Python 3.10 or newer and PyMongo 4.15.4 or newer within the
-4.x line. CI covers CPython 3.10–3.14 across the compatible Django/backend
-pairs. Django 4.x is excluded because the official MongoDB backend has no stable
-Django 4.x release line to extend.
+The package supports Python 3.10–3.14 and PyMongo `>=4.15.4,<5`. Django 4.x is
+excluded because the official MongoDB backend has no stable Django 4.x release
+line to extend.
 
 ## Development
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[dev]"
-python -m ruff check .
-python -m pytest
-python -m build
-python -m twine check dist/*
+uv sync --all-extras
+uv run ruff check .
+uv run pytest
+uv run python -m build
+uv run python -m twine check dist/*
+```
+
+Set `MONGODB_URI` to include the real-MongoDB integration tests:
+
+```bash
+MONGODB_URI=mongodb://127.0.0.1:27017 uv run pytest
 ```
 
 ## Independence

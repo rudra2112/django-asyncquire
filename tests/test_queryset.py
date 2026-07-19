@@ -4,14 +4,15 @@ from weakref import WeakKeyDictionary
 
 import pytest
 from bson import ObjectId
-from django.db import DatabaseError
+from django.db import DatabaseError, connections
 from django.db.models import Value
 from django.db.models import query as django_query
+from django_mongodb_backend.compiler import SQLCompiler as MongoSQLCompiler
 from django_mongodb_backend.queryset import MongoQuerySet
 from pymongo.errors import OperationFailure
 
 import django_asyncquire.clients as client_registry
-from tests.test_app.models import Event
+from tests.test_app.models import DeleteKnownChild, DeleteKnownParent, Event
 
 
 class FakeCursor:
@@ -104,11 +105,55 @@ async def test_aiterator_uses_async_driver_and_hydrates_models(monkeypatch) -> N
     cursor = FakeCursor([{"_id": event_id, "kind": "deploy"}])
     collection = FakeCollection(cursor)
     client = FakeClient(collection)
+    backend_build_query = MongoSQLCompiler.build_query
+    backend_calls: list[object] = []
 
     def fail_sync_to_async(*args, **kwargs):
         raise AssertionError("native query used Django's thread bridge")
 
+    async def fail_to_thread(*args, **kwargs):
+        raise AssertionError("native query used asyncio.to_thread()")
+
+    def fail_run_in_executor(*args, **kwargs):
+        raise AssertionError("native query used an executor")
+
+    def fail_sync_connection(*args, **kwargs):
+        raise AssertionError("native query opened the synchronous driver")
+
+    def fail_backend_execute_sql(*args, **kwargs):
+        raise AssertionError("native query called the synchronous execution boundary")
+
+    def record_backend_build_query(compiler, columns=None):
+        backend_calls.append(columns)
+        return backend_build_query(compiler, columns)
+
     monkeypatch.setattr(django_query, "sync_to_async", fail_sync_to_async)
+    monkeypatch.setattr(asyncio, "to_thread", fail_to_thread)
+    monkeypatch.setattr(
+        type(asyncio.get_running_loop()),
+        "run_in_executor",
+        fail_run_in_executor,
+    )
+    monkeypatch.setattr(
+        connections["default"],
+        "get_collection",
+        fail_sync_connection,
+    )
+    monkeypatch.setattr(
+        connections["default"],
+        "ensure_connection",
+        fail_sync_connection,
+    )
+    monkeypatch.setattr(
+        MongoSQLCompiler,
+        "execute_sql",
+        fail_backend_execute_sql,
+    )
+    monkeypatch.setattr(
+        MongoSQLCompiler,
+        "build_query",
+        record_backend_build_query,
+    )
     monkeypatch.setattr(client_registry, "_clients", WeakKeyDictionary())
     monkeypatch.setattr(
         client_registry,
@@ -122,6 +167,7 @@ async def test_aiterator_uses_async_driver_and_hydrates_models(monkeypatch) -> N
     ]
 
     assert [(event.pk, event.kind) for event in events] == [(event_id, "deploy")]
+    assert len(backend_calls) == 1
     assert collection.aggregate_calls == [
         ([{"$match": {"kind": "deploy"}}], {"batchSize": 1})
     ]
@@ -474,24 +520,49 @@ async def test_prefetch_iterator_keeps_upstream_behavior(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_known_related_objects_keep_upstream_hydration(
+async def test_known_related_objects_use_native_hydration(
     monkeypatch,
 ) -> None:
-    event = Event(kind="deploy")
-    calls: list[int] = []
+    parent_id = ObjectId()
+    child_id = ObjectId()
+    parent = DeleteKnownParent(id=parent_id, name="parent")
+    parent._state.adding = False
+    parent._state.db = "default"
+    queryset = parent.children.only("id", "name").using("default")
+    relation = DeleteKnownChild._meta.get_field("parent")
+    cursor = FakeCursor(
+        [
+            {
+                "_id": child_id,
+                "parent_id": parent_id,
+                "name": "child",
+            }
+        ]
+    )
+    collection = FakeCollection(cursor)
+    client = FakeClient(collection)
 
-    async def upstream_aiterator(self, chunk_size=2000):
-        calls.append(chunk_size)
-        yield event
+    def fail_sync_to_async(*args, **kwargs):
+        raise AssertionError("known-related hydration used Django's thread bridge")
 
-    monkeypatch.setattr(MongoQuerySet, "aiterator", upstream_aiterator)
-    queryset = Event.objects.all()
-    queryset._known_related_objects = {"related": {1: object()}}
+    monkeypatch.setattr(django_query, "sync_to_async", fail_sync_to_async)
+    monkeypatch.setattr(client_registry, "_clients", WeakKeyDictionary())
+    monkeypatch.setattr(
+        client_registry,
+        "AsyncMongoClient",
+        lambda **kwargs: client,
+    )
 
-    rows = [row async for row in queryset.aiterator(chunk_size=11)]
+    rows = [row async for row in queryset.aiterator(chunk_size=1)]
 
-    assert rows == [event]
-    assert calls == [11]
+    assert len(rows) == 1
+    assert rows[0].pk == child_id
+    assert rows[0].name == "child"
+    assert relation.is_cached(rows[0])
+    assert rows[0].parent is parent
+    assert rows[0]._state.db == "default"
+    assert cursor.close_calls == 1
+    assert client.close_calls == 1
 
 
 @pytest.mark.asyncio

@@ -11,9 +11,9 @@
 
 ## Mission
 
-DjangoAsyncQuire is an independent Django ORM manager and QuerySet extension
-that adds driver-native asynchronous document reads on top of MongoDB's
-official Django backend.
+DjangoAsyncQuire is an independent Django ORM model, manager, and QuerySet
+extension that adds driver-native asynchronous document reads and writes on top
+of MongoDB's official Django backend.
 
 It is not a Django database backend, website, fork, standalone ODM, or copy of
 any private application implementation.
@@ -33,22 +33,21 @@ not silently choose one.
 
 ## Commands
 
-Run commands from the repository root in an activated virtual environment.
+Run commands from the repository root. Keep `uv.lock` synchronized with
+`pyproject.toml`.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[dev]"
+uv sync --all-extras
 
 # Fast feedback while iterating
-python -m pytest tests/path/to/test_file.py::test_name
-python -m ruff check path/to/changed_file.py
+uv run pytest tests/path/to/test_file.py::test_name
+uv run ruff check path/to/changed_file.py
 
 # Required before completion
-python -m ruff check .
-python -m pytest
-python -m build
-python -m twine check dist/*
+uv run ruff check .
+uv run pytest
+uv run python -m build
+uv run python -m twine check dist/*
 ```
 
 Use the exact commands configured in this repository. If configuration changes,
@@ -61,10 +60,13 @@ when compatibility-sensitive code changes or a release is being prepared.
   Its module names mirror Django and the official MongoDB backend:
   - `managers.py` — `AsyncMongoManager`;
   - `queryset.py` — `AsyncMongoQuerySet`;
-  - `compiler.py` — the internal compiler/execution/hydration adapter;
+  - `models.py` — abstract `AsyncMongoModel` persistence lifecycle;
+  - `compiler.py` — the internal compiler planning, native execution, and
+    hydration adapter;
+  - `deletion.py` — the async adaptation of Django's deletion collector;
   - `clients.py` — internal async-client ownership and pooling;
   - `asgi.py` — optional public lifespan middleware; and
-  - `__init__.py` — a side-effect-free convenience facade.
+  - `__init__.py` — a side-effect-free package marker with no facade exports.
 - `tests/` — unit tests and the minimal consumer project under `tests/test_app/`.
 - `pyproject.toml` — canonical packaging and tool configuration.
 
@@ -104,12 +106,16 @@ requirement without a verified, documented, and tested runtime need.
 ## Architecture Invariants
 
 - Reuse `django-mongodb-backend`; do not fork or reimplement its compiler,
-  manager, QuerySet, converters, or synchronous ORM behavior.
+  manager, QuerySet, converters, field preparation, or synchronous ORM
+  behavior. Use the installed backend's planning APIs directly. Use a no-I/O
+  recorder only where required preparation is inseparable from synchronous
+  execution.
 - Consumers keep `ENGINE = "django_mongodb_backend"`. This package must not
   expose or require a replacement database engine.
-- Provide a drop-in manager and QuerySet extension. Existing synchronous ORM,
-  migrations, admin, management commands, authentication, DRF, writes, and
-  non-native async paths keep the official backend's behavior.
+- Provide a conventional abstract model plus drop-in manager and QuerySet
+  extension. Existing synchronous ORM, migrations, admin, management commands,
+  authentication, DRF, and non-native async paths keep the official backend's
+  behavior.
 - Database I/O advertised as native async must use PyMongo's
   `AsyncMongoClient`, never `sync_to_async()`, `asyncio.to_thread()`, or another
   thread pool.
@@ -119,9 +125,14 @@ requirement without a verified, documented, and tested runtime need.
 - Do not reject configured MongoDB aliases or inherited Django behavior merely
   to reduce scope. Intercept behavior only for a demonstrated correctness,
   security, or upstream compatibility requirement.
+- Never pass the official backend's synchronous session to PyMongo's async
+  driver. Reject an active selected-alias session before owned or pooled client
+  access; ordinary autocommit remains unrestricted.
 - Preserve `CancelledError`. Close owned clients and cursors on exhaustion,
   success, failure, cancellation, and explicit iterator closure; document when
   callers need `aclosing()` for deterministic early cleanup.
+- Apply confirmed server-write state before operation-owned client teardown so
+  cleanup failure cannot leave QuerySet caches or model state falsely stale.
 
 ## Python and Public API
 
@@ -143,8 +154,11 @@ requirement without a verified, documented, and tested runtime need.
   coverage for Django/backend contracts and real MongoDB behavior.
 - Use fakes or mocks only where they make lifecycle, cancellation, or failure
   paths deterministic; do not merely test the mock.
-- Every native-read path must prove that no synchronous collection operation was
-  called.
+- Every native read and write path must prove that no synchronous collection
+  operation, thread bridge, or executor was called.
+- Run real-MongoDB tests for compiler, lifecycle, alias, concurrency, and
+  collector behavior before a release. A fresh wheel must also pass stock
+  `runserver` CRUD before and after autoreload.
 - Changes at a trust boundary need both an accepted-input test and a rejection
   test.
 - Do not add production hooks solely for tests or tests for static constants.

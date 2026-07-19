@@ -14,6 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {python-version: "3.10", django-version: "5.2.0", backend-version: "5.2.3", pymongo-spec: "pymongo==4.15.4"}
+          - {python-version: "3.12", django-version: "6.0.0", backend-version: "6.0.0", pymongo-spec: "pymongo==4.15.4"}
           - {python-version: "3.10", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
           - {python-version: "3.11", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
           - {python-version: "3.12", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
@@ -21,7 +23,7 @@ jobs:
           - {python-version: "3.13", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
           - {python-version: "3.13", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo>=4.15.4,<5"}
           - {python-version: "3.14", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
-          - {python-version: "3.14", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo==4.15.4"}
+          - {python-version: "3.14", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo>=4.15.4,<5"}
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -54,8 +56,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {python-version: "3.10", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo==4.15.4", mongodb-version: "6.0"}
-          - {python-version: "3.12", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo==4.15.4", mongodb-version: "7.0"}
+          - {python-version: "3.10", django-version: "5.2.0", backend-version: "5.2.3", pymongo-spec: "pymongo==4.15.4", mongodb-version: "6.0"}
+          - {python-version: "3.14", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5", mongodb-version: "8.0"}
+          - {python-version: "3.12", django-version: "6.0.0", backend-version: "6.0.0", pymongo-spec: "pymongo==4.15.4", mongodb-version: "7.0"}
           - {python-version: "3.14", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo>=4.15.4,<5", mongodb-version: "8.0"}
     services:
       mongodb:
@@ -81,3 +84,11 @@ jobs:
           MongoClient('$MONGODB_URI',
           serverSelectionTimeoutMS=30000).admin.command('ping')"
       - run: python -m pytest -m integration
+      - name: Verify wheel under stock runserver autoreload
+        run: |
+          python -m build
+          python tests/runserver_reload.py \
+            dist/*.whl \
+            "Django==${{ matrix.django-version }}" \
+            "django-mongodb-backend==${{ matrix.backend-version }}" \
+            "${{ matrix.pymongo-spec }}"
