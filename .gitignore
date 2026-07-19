@@ -12,7 +12,6 @@ venv/
 .env
 .env.*
 !.env.example
-uv.lock
 
 # Test and tooling output
 .coverage
@@ -20,9 +19,12 @@ uv.lock
 .ruff_cache/
 htmlcov/
 
+# Local agent working files
+/docs/plans/
+/docs/specs/
+
 # Editors and operating systems
 .idea/
 .vscode/
 .DS_Store
 *.swp
-

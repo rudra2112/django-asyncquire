@@ -13,16 +13,71 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        include:
+          - {python-version: "3.10", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
+          - {python-version: "3.11", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
+          - {python-version: "3.12", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
+          - {python-version: "3.12", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo>=4.15.4,<5"}
+          - {python-version: "3.13", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
+          - {python-version: "3.13", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo>=4.15.4,<5"}
+          - {python-version: "3.14", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo>=4.15.4,<5"}
+          - {python-version: "3.14", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo==4.15.4"}
 
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install -e ".[dev]"
-      - run: ruff check .
-      - run: pytest
-      - run: python -m build
-      - run: twine check dist/*
+      - run: >-
+          python -m pip install -e ".[dev]"
+          "Django==${{ matrix.django-version }}"
+          "django-mongodb-backend==${{ matrix.backend-version }}"
+          "${{ matrix.pymongo-spec }}"
+      - run: python -m pip check
+      - run: python -m pytest
+      - if: matrix.python-version == '3.14' && matrix.django-version == '6.0.*'
+        run: python -m ruff check .
+      - if: matrix.python-version == '3.14' && matrix.django-version == '6.0.*'
+        run: python -m build
+      - if: matrix.python-version == '3.14' && matrix.django-version == '6.0.*'
+        run: python -m twine check dist/*
+      - if: matrix.python-version == '3.14' && matrix.django-version == '6.0.*'
+        run: |
+          python -m venv "$RUNNER_TEMP/package-check"
+          "$RUNNER_TEMP/package-check/bin/python" -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/package-check/bin/python" -c "import django_asyncquire"
 
+  integration:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {python-version: "3.10", django-version: "5.2.*", backend-version: "5.2.*", pymongo-spec: "pymongo==4.15.4", mongodb-version: "6.0"}
+          - {python-version: "3.12", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo==4.15.4", mongodb-version: "7.0"}
+          - {python-version: "3.14", django-version: "6.0.*", backend-version: "6.0.*", pymongo-spec: "pymongo>=4.15.4,<5", mongodb-version: "8.0"}
+    services:
+      mongodb:
+        image: mongo:${{ matrix.mongodb-version }}
+        ports:
+          - 27017:27017
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: >-
+          python -m pip install -e ".[dev]"
+          "Django==${{ matrix.django-version }}"
+          "django-mongodb-backend==${{ matrix.backend-version }}"
+          "${{ matrix.pymongo-spec }}"
+      - run: python -m pip check
+      - name: Wait for MongoDB
+        run: >-
+          python -c "from pymongo import MongoClient;
+          MongoClient('$MONGODB_URI',
+          serverSelectionTimeoutMS=30000).admin.command('ping')"
+      - run: python -m pytest -m integration
