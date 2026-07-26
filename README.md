@@ -11,9 +11,30 @@ It keeps the official database engine, query compiler, field preparation, and
 synchronous ORM behavior, replacing only native async execution boundaries. It
 is not a backend fork, replacement engine, standalone ODM, or global patch.
 
+## Documentation
+
+- [Getting started](docs/getting-started.md) — install the package and run the
+  first native async query.
+- [How-to guides](docs/how-to-guides.md) — adopt existing models, customize
+  managers, stream results, use multiple databases, and enable ASGI pooling.
+- [API reference](docs/api-reference.md) — public imports, method signatures,
+  return values, compatibility, and limitations.
+- [Lifecycle and transactions](docs/lifecycle-and-transactions.md) — understand
+  client ownership, development-server reloads, pooling, and consistency.
+
 ## Install
 
-Until the first PyPI release, install from a source checkout or a built wheel:
+Until the first PyPI release, install directly from GitHub:
+
+```bash
+python -m pip install \
+  "django-asyncquire @ git+https://github.com/rudra2112/django-asyncquire.git"
+```
+
+This requires Git and follows the repository's default branch. For a
+reproducible deployment, pin the VCS URL to a reviewed commit or tag.
+
+To install from a local source checkout instead:
 
 ```bash
 python -m pip install .
@@ -97,8 +118,9 @@ await event.adelete()
 
 `aget_or_create()` retains Django's uniqueness race behavior. Use a unique
 constraint when concurrent callers must not create duplicates.
-`aupdate_or_create()` doesn't lock an existing document; concurrent updates are
-last-write-wins.
+`aupdate_or_create()` is not an atomic MongoDB upsert and doesn't lock an
+existing document; its create path needs the same uniqueness constraint, and
+concurrent updates are last-write-wins.
 
 If a model overrides synchronous `save()` or `delete()`, also override the
 corresponding async `asave()` or `adelete()` method for equivalent custom
